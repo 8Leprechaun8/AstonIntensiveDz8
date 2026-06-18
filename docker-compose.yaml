@@ -1,0 +1,184 @@
+# Сначала сделать (для Windows): $env:COMPOSE_BAKE="false"; docker compose build
+# (или, если Linux): COMPOSE_BAKE=false docker compose build
+# Запуск: docker-compose up -d
+services:
+  database:
+    image: postgres:17.7
+    container_name: database
+    restart: always
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks:
+      - spring-aston-dz8
+    environment:
+      - POSTGRES_DB=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.3.2
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_SERVER_ID: 1
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_datalog:/var/lib/zookeeper/log
+    networks:
+      - spring-aston-dz8
+  kafka:
+    image: confluentinc/cp-kafka:7.3.2
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    depends_on:
+      - zookeeper
+    networks:
+      - spring-aston-dz8
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: mailpit_smtp
+    ports:
+      - "1025:1025" # SMTP server port
+      - "8025:8025" # Web UI port
+    restart: always
+    networks:
+      - spring-aston-dz8
+  configuration-server:
+    image: configuration_server_image:latest
+    build:
+      context: https://github.com/8Leprechaun8/ConfigurationServerDz7.git
+      dockerfile: Dockerfile
+    container_name: configuration_server
+    ports:
+      - "8071:8071"
+    environment:
+      - EUREKA_INSTANCE_HOSTNAME=eureka-server
+    restart: always
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "http://localhost:8071/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - spring-aston-dz8
+  eureka-server:
+    image: eureka_server_image:latest
+    build:
+      context: https://github.com/8Leprechaun8/EurekaServerDz7.git
+      dockerfile: Dockerfile
+    container_name: eureka_server
+    ports:
+      - "8070:8070"
+    environment:
+      - CONFIG_HOST=configuration-server
+      - CONFIG_PORT=8071
+      - EUREKA_INSTANCE_HOSTNAME=eureka-server
+    restart: always
+    depends_on:
+      configuration-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "http://localhost:8070/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - spring-aston-dz8
+  gateway-server:
+    image: gateway_server_image:latest
+    build:
+      context: https://github.com/8Leprechaun8/GatewayServerDz7.git
+      dockerfile: Dockerfile
+    container_name: gateway_server
+    ports:
+      - "8072:8072"
+    environment:
+      - CONFIG_HOST=configuration-server
+      - CONFIG_PORT=8071
+      - EUREKA_INSTANCE_HOSTNAME=eureka-server
+    restart: always
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - spring-aston-dz8
+  user-service:
+    image: user_service_image:latest
+    build:
+      context: https://github.com/8Leprechaun8/UserServiceDz7.git
+      dockerfile: Dockerfile
+    container_name: user_service
+    ports:
+      - "8080:8080"
+    environment:
+      - CONFIG_HOST=configuration-server
+      - CONFIG_PORT=8071
+      - EUREKA_INSTANCE_HOSTNAME=eureka-server
+      - DB_INSTANCE_HOSTNAME=database
+      - DB_INSTANCE_PORT=5432
+      - KAFKA_INSTANCE_HOSTNAME=kafka
+      - KAFKA_INSTANCE_PORT=29092
+    restart: always
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      database:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+      - spring-aston-dz8
+  notification-service:
+    image: notification_service_image:latest
+    build:
+      context: https://github.com/8Leprechaun8/NotificationServiceDz7.git
+      dockerfile: Dockerfile
+    container_name: notification_service
+    ports:
+      - "8081:8081"
+    environment:
+      - CONFIG_HOST=configuration-server
+      - CONFIG_PORT=8071
+      - EUREKA_INSTANCE_HOSTNAME=eureka-server
+      - KAFKA_INSTANCE_HOSTNAME=kafka
+      - KAFKA_INSTANCE_PORT=29092
+      - MAIL_INSTANCE_HOSTNAME=mailpit
+      - MAIL_INSTANCE_PORT=1025
+    restart: always
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      mailpit:
+        condition: service_started
+    networks:
+      - spring-aston-dz8
+volumes:
+  db-data:
+  zookeeper_data:
+  zookeeper_datalog:
+networks:
+  spring-aston-dz8:
